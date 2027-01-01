@@ -49,7 +49,7 @@ def distance(a,b):
 class App:
     def __init__(self):
         self.root=tk.Tk()
-        self.root.title("Smart Media Duplicate Finder V3 | Duplicate review")
+        self.root.title("Smart Media Duplicate Finder V4 | Duplicate review")
         self.root.geometry("1100x700")
         self.root.configure(bg="#20242c")
         self.q=queue.Queue()
@@ -61,7 +61,7 @@ class App:
         self.photos=[]
         bar=tk.Frame(self.root,bg="#20242c")
         bar.pack(fill="x")
-        for label,cmd in [("Add folder",self.add),("Clear folders",self.clear),("Scan folders",self.scan),("Stop",self.stop.set),("Compare all indexed files",self.compare),("Export report",self.export)]:
+        for label,cmd in [("Add folder",self.add),("Clear folders",self.clear),("Scan folders",self.scan),("Stop",self.stop.set),("Compare all indexed files",self.compare),("Export report",self.export),("Rename files",self.rename_window)]:
             ttk.Button(bar,text=label,command=cmd).pack(side="left",padx=4,pady=8)
         self.list=tk.Listbox(self.root,height=5,bg="#303640",fg="white")
         self.list.pack(fill="x",padx=10)
@@ -195,6 +195,80 @@ class App:
             self.q.put(f"{len(report)} findings. Export full report. No files changed.")
             for line in report[:100]: self.q.put(line)
         self.launch(work)
+    def rename_window(self):
+        if self.worker and self.worker.is_alive():
+            messagebox.showwarning("Busy","Stop the current operation first.");return
+        win=tk.Toplevel(self.root);win.title("Rename photos and videos");win.geometry("950x600")
+        win.transient(self.root);win.grab_set()
+        paths=[]
+        prefix=tk.StringVar(value="alex");start=tk.StringVar(value="1");digits=tk.StringVar(value="3")
+        single=tk.StringVar()
+        bar=ttk.Frame(win);bar.pack(fill="x",pady=8)
+        tree=ttk.Treeview(win,columns=("old","new"),show="headings",selectmode="extended")
+        for c,t in (("old","Current file"),("new","New filename")):
+            tree.heading(c,text=t);tree.column(c,width=440)
+        def valid_name(name):
+            import re
+            return bool(name and not any(c in '<>:"/\\\\|?*' or ord(c)<32 for c in name) and not name.endswith((" ",".")) and name.split(".")[0].upper() not in {"CON","PRN","AUX","NUL",*[f"COM{i}" for i in range(1,10)],*[f"LPT{i}" for i in range(1,10)]})
+        def plan():
+            n=int(start.get());width=int(digits.get())
+            if n<0 or not 1<=width<=12:raise ValueError("Invalid start or digit count")
+            result=[]
+            for i,p in enumerate(paths):
+                stem=single.get().strip() if len(paths)==1 and single.get().strip() else prefix.get()+str(n+i).zfill(width)
+                if not valid_name(stem):raise ValueError("Invalid filename: "+stem)
+                result.append((p,p.with_name(stem+p.suffix)))
+            return result
+        def preview():
+            tree.delete(*tree.get_children())
+            try:
+                for p,q in plan():tree.insert("","end",values=(str(p),q.name))
+            except Exception as e:messagebox.showerror("Invalid settings",str(e),parent=win)
+        def add(items):
+            for x in items:
+                p=Path(x)
+                if p.suffix.lower() in IMAGES|VIDEOS and p not in paths:paths.append(p)
+            preview()
+        def folder():
+            d=filedialog.askdirectory(parent=win)
+            if d:add(sorted((p for p in Path(d).iterdir() if p.is_file()),key=lambda p:p.name.lower()))
+        ttk.Button(bar,text="Choose files",command=lambda:add(filedialog.askopenfilenames(parent=win))).pack(side="left")
+        ttk.Button(bar,text="Choose folder (top level)",command=folder).pack(side="left")
+        ttk.Button(bar,text="Clear",command=lambda:(paths.clear(),preview())).pack(side="left")
+        opts=ttk.Frame(win);opts.pack(fill="x")
+        for label,var in (("Prefix",prefix),("Start number",start),("Digits",digits),("Single file name (optional)",single)):
+            ttk.Label(opts,text=label).pack(side="left");ttk.Entry(opts,textvariable=var,width=14).pack(side="left")
+        tree.pack(fill="both",expand=True,padx=8,pady=8)
+        def apply():
+            try:
+                pairs=[(p,q) for p,q in plan() if p!=q]
+                if not pairs:return
+                targets=set()
+                for p,q in pairs:
+                    key=os.path.normcase(str(q))
+                    if key in targets or q.exists():raise ValueError("Name already exists: "+str(q))
+                    targets.add(key)
+                    if p.is_symlink() or any(getattr(x.stat(),"st_file_attributes",0)&(0x400|0x1000|0x40000|0x400000) for x in (p,*p.parents)):raise ValueError("Cloud or reparse-point files are not supported: "+str(p))
+                    if any(part.lower().startswith("onedrive") for part in p.parts):raise ValueError("OneDrive rename is disabled in this version.")
+                    for k in ("OneDrive","OneDriveConsumer","OneDriveCommercial"):
+                        base=os.environ.get(k)
+                        if base and p.resolve().is_relative_to(Path(base).resolve()):raise ValueError("OneDrive rename is disabled.")
+                if not messagebox.askyesno("Confirm rename",f"Rename {len(pairs)} files? Extensions are preserved.",parent=win):return
+                done=[]
+                try:
+                    for p,q in pairs:
+                        if q.exists():raise FileExistsError(str(q))
+                        p.rename(q);done.append((p,q))
+                        with (HOME/"rename_history.csv").open("a",newline="",encoding="utf-8") as out:csv.writer(out).writerow([str(p),str(q)])
+                        with connect() as db:db.execute("UPDATE OR REPLACE media SET path=? WHERE path=?",(str(q),str(p)))
+                finally:
+                    mapping=dict(done);paths[:]=[mapping.get(p,p) for p in paths]
+                    self.report=[];self.show_results([]);preview()
+                messagebox.showinfo("Renamed",f"Renamed {len(done)} files. Compare indexed files again to refresh results.",parent=win)
+            except Exception as e:messagebox.showerror("Rename stopped",str(e)+"; check rename_history.csv in "+str(HOME),parent=win)
+        controls=ttk.Frame(win);controls.pack(pady=8)
+        ttk.Button(controls,text="Preview names",command=preview).pack(side="left")
+        ttk.Button(controls,text="Apply rename",command=apply).pack(side="left")
     def gallery(self,title):
         tree=self.trees[title]
         ids=list(tree.selection()) or list(tree.get_children())
