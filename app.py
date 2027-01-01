@@ -3,6 +3,7 @@ from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageOps, ImageTk
 import csv, datetime, subprocess
+from send2trash import send2trash
 import imagehash
 import cv2
 
@@ -48,7 +49,7 @@ def distance(a,b):
 class App:
     def __init__(self):
         self.root=tk.Tk()
-        self.root.title("Smart Media Duplicate Finder | Review only")
+        self.root.title("Smart Media Duplicate Finder V3 | Duplicate review")
         self.root.geometry("1100x700")
         self.root.configure(bg="#20242c")
         self.q=queue.Queue()
@@ -79,18 +80,25 @@ class App:
         self.stats=tk.StringVar(value="Select a folder and scan. Then compare indexed files.")
         ttk.Label(self.pages["Dashboard"],textvariable=self.stats,font=("Segoe UI",14),wraplength=900).pack(padx=20,pady=30)
         ttk.Button(self.pages["Dashboard"],text="Compare all indexed files",command=self.compare).pack()
+        ttk.Button(self.pages["Reports"],text="Open Windows Recycle Bin (restore files)",command=lambda:subprocess.Popen(["explorer.exe","shell:RecycleBinFolder"])).pack(pady=10)
         ttk.Button(self.pages["Reports"],text="Export CSV report",command=self.export_csv).pack(pady=10)
         ttk.Button(self.pages["Reports"],text="Export text report",command=self.export).pack(pady=10)
         for title in ("Duplicate Photos","Duplicate Videos","Similar Files"):
             page=self.pages[title]
-            tree=ttk.Treeview(page,columns=("match","a","b","size"),show="headings",selectmode="browse")
+            tree=ttk.Treeview(page,columns=("match","a","b","size"),show="headings",selectmode="extended")
             for col,label,width in (("match","Match",110),("a","File A",320),("b","File B",320),("size","Size B",100)):
                 tree.heading(col,text=label);tree.column(col,width=width)
             scroll=ttk.Scrollbar(page,orient="vertical",command=tree.yview);tree.configure(yscrollcommand=scroll.set)
             scroll.pack(side="right",fill="y");tree.pack(fill="both",expand=True)
             self.trees[title]=tree
             tree.bind("<Double-1>",lambda e,t=title:self.preview(t))
-            ttk.Button(page,text="Review selected pair",command=lambda t=title:self.preview(t)).pack(pady=5)
+            controls=ttk.Frame(page);controls.pack(fill="x",pady=5)
+            ttk.Button(controls,text="Review selected pair",command=lambda t=title:self.preview(t)).pack(side="left")
+            ttk.Button(controls,text="Thumbnail gallery",command=lambda t=title:self.gallery(t)).pack(side="left")
+            if title!="Similar Files":
+                ttk.Button(controls,text="Auto select extra copies",command=lambda t=title:self.trees[t].selection_set(self.trees[t].get_children())).pack(side="left")
+                ttk.Button(controls,text="Deselect all",command=lambda t=title:self.trees[t].selection_remove(self.trees[t].selection())).pack(side="left")
+                ttk.Button(controls,text="Delete selected extras (Recycle Bin)",command=lambda t=title:self.delete_selected(t)).pack(side="left")
         self.log=tk.Text(self.pages["Scan Log"],bg="#15191f",fg="white",wrap="word")
         self.log.pack(fill="both",expand=True)
         self.refresh_stats()
@@ -186,6 +194,71 @@ class App:
             self.q.put(("results",findings))
             self.q.put(f"{len(report)} findings. Export full report. No files changed.")
             for line in report[:100]: self.q.put(line)
+        self.launch(work)
+    def gallery(self,title):
+        tree=self.trees[title]
+        ids=list(tree.selection()) or list(tree.get_children())
+        if not ids: return
+        win=tk.Toplevel(self.root);win.title("Duplicate gallery");win.geometry("1000x680")
+        pos=tk.IntVar(value=0)
+        body=ttk.Frame(win);body.pack(fill="both",expand=True)
+        label=ttk.Label(win);label.pack()
+        def render():
+            for child in body.winfo_children():child.destroy()
+            win.images=[]
+            start=pos.get()
+            for row,iid in enumerate(ids[start:start+3]):
+                f=self.rows.get((title,iid))
+                if not f:continue
+                for col,r in enumerate(f[1:3]):
+                    p=Path(r[0]);panel=ttk.Frame(body,padding=5);panel.grid(row=row,column=col,sticky="nsew")
+                    ttk.Label(panel,text=("KEEP candidate: " if col==0 else "Extra candidate: ")+p.name,wraplength=440).pack()
+                    try:
+                        if getattr(p.stat(),"st_file_attributes",0)&(0x1000|0x40000|0x400000):raise ValueError("Cloud-only preview skipped")
+                        if r[3]=="image":
+                            with Image.open(p) as src:im=ImageOps.exif_transpose(src).convert("RGB")
+                        else:
+                            cap=cv2.VideoCapture(str(p))
+                            try:ok,frame=cap.read()
+                            finally:cap.release()
+                            if not ok:raise ValueError("Video preview unavailable")
+                            im=Image.fromarray(cv2.cvtColor(frame,cv2.COLOR_BGR2RGB))
+                        im.thumbnail((400,140));photo=ImageTk.PhotoImage(im);win.images.append(photo);ttk.Label(panel,image=photo).pack()
+                    except Exception as e:ttk.Label(panel,text=str(e)).pack()
+            label.configure(text=f"Pairs {start+1}–{min(start+3,len(ids))} of {len(ids)}")
+        nav=ttk.Frame(win);nav.pack()
+        def step(delta):
+            pos.set(max(0,min(((len(ids)-1)//3)*3,pos.get()+delta)));render()
+        ttk.Button(nav,text="Previous",command=lambda:step(-3)).pack(side="left")
+        ttk.Button(nav,text="Next",command=lambda:step(3)).pack(side="left")
+        render()
+    def delete_selected(self,title):
+        if self.worker and self.worker.is_alive():return
+        selected=[self.rows[(title,i)] for i in self.trees[title].selection()]
+        selected=[f for f in selected if f[0]=="Exact"]
+        if not selected:return
+        if not messagebox.askyesno("Confirm Recycle Bin",f"Move up to {len(selected)} exact extra copies to the Windows Recycle Bin? Cloud and protected locations are skipped. One verified copy per group is retained."):return
+        def work():
+            moved=set()
+            for _,a,b,_ in selected:
+                if self.stop.is_set():break
+                p,keep=Path(b[0]),Path(a[0])
+                try:
+                    if p.resolve()==keep.resolve():continue
+                    for item in (p,keep):
+                        if any(part.lower().startswith("onedrive") for part in item.parts) or any(getattr(x.stat(),"st_file_attributes",0)&(0x400|0x1000|0x40000|0x400000) for x in (item,*item.parents)):
+                            raise ValueError("Cloud or reparse-point location")
+                        for key in ("OneDrive","OneDriveConsumer","OneDriveCommercial"):
+                            base=os.environ.get(key)
+                            if base and item.resolve().is_relative_to(Path(base).resolve()):raise ValueError("OneDrive location")
+                    if digest(p)!=b[4] or digest(keep)!=b[4]:raise ValueError("Files changed; rescan")
+                    send2trash(str(p))
+                    moved.add(str(p))
+                    with connect() as db:db.execute("DELETE FROM media WHERE path=?",(str(p),))
+                    self.q.put("Recycled: "+str(p))
+                except Exception as e:self.q.put("Not moved: "+str(p)+" | "+str(e))
+            self.q.put(("results",[f for f in self.findings if not moved.intersection((f[1][0],f[2][0]))]))
+            self.q.put(f"Moved {len(moved)} files to Recycle Bin. Restore using Windows Recycle Bin.")
         self.launch(work)
     def refresh_stats(self):
         with connect() as db:
