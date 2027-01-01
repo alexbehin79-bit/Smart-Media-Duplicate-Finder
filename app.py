@@ -49,7 +49,7 @@ def distance(a,b):
 class App:
     def __init__(self):
         self.root=tk.Tk()
-        self.root.title("Smart Media Duplicate Finder V4.1 | Duplicate review")
+        self.root.title("Smart Media Duplicate Finder V4.2 | Duplicate review")
         self.root.geometry("1100x700")
         self.root.configure(bg="#20242c")
         self.q=queue.Queue()
@@ -203,6 +203,8 @@ class App:
         paths=[]
         prefix=tk.StringVar(value="alex");start=tk.StringVar(value="1");digits=tk.StringVar(value="3")
         single=tk.StringVar()
+        media_filter=tk.StringVar(value="All media")
+        recursive=tk.BooleanVar(value=False)
         bar=ttk.Frame(win);bar.pack(fill="x",pady=8)
         tree=ttk.Treeview(win,columns=("old","new"),show="headings",selectmode="extended")
         for c,t in (("old","Current file"),("new","New filename")):
@@ -210,12 +212,16 @@ class App:
         def valid_name(name):
             import re
             return bool(name and not any(c in '<>:"/\\\\|?*' or ord(c)<32 for c in name) and not name.endswith((" ",".")) and name.split(".")[0].upper() not in {"CON","PRN","AUX","NUL",*[f"COM{i}" for i in range(1,10)],*[f"LPT{i}" for i in range(1,10)]})
+        def active_paths():
+            allowed={"Photos only":IMAGES,"Videos only":VIDEOS,"All media":IMAGES|VIDEOS}[media_filter.get()]
+            return [p for p in paths if p.suffix.lower() in allowed]
         def plan():
+            selected=active_paths()
             n=int(start.get());width=int(digits.get())
             if n<0 or not 1<=width<=12:raise ValueError("Invalid start or digit count")
             result=[]
-            for i,p in enumerate(paths):
-                stem=single.get().strip() if len(paths)==1 and single.get().strip() else prefix.get()+str(n+i).zfill(width)
+            for i,p in enumerate(selected):
+                stem=single.get().strip() if len(selected)==1 and single.get().strip() else prefix.get()+str(n+i).zfill(width)
                 if not valid_name(stem):raise ValueError("Invalid filename: "+stem)
                 result.append((p,p.with_name(stem+p.suffix)))
             return result
@@ -231,10 +237,17 @@ class App:
             preview()
         def folder():
             d=filedialog.askdirectory(parent=win)
-            if d:add(sorted((p for p in Path(d).iterdir() if p.is_file()),key=lambda p:p.name.lower()))
+            if d:
+                root=Path(d)
+                items=root.rglob("*") if recursive.get() else root.iterdir()
+                add(sorted((p for p in items if p.is_file() and ".SmartMediaQuarantine" not in p.parts),key=lambda p:str(p).lower()))
         ttk.Button(bar,text="Choose files",command=lambda:add(filedialog.askopenfilenames(parent=win))).pack(side="left")
-        ttk.Button(bar,text="Choose folder (top level)",command=folder).pack(side="left")
+        ttk.Button(bar,text="Find media in folder",command=folder).pack(side="left")
         ttk.Button(bar,text="Clear",command=lambda:(paths.clear(),preview())).pack(side="left")
+        filters=ttk.Frame(win);filters.pack(fill="x",pady=5)
+        ttk.Label(filters,text="Media type:").pack(side="left")
+        combo=ttk.Combobox(filters,textvariable=media_filter,values=("All media","Photos only","Videos only"),state="readonly");combo.pack(side="left");combo.bind("<<ComboboxSelected>>",lambda e:preview())
+        ttk.Checkbutton(filters,text="Include subfolders",variable=recursive).pack(side="left",padx=10)
         opts=ttk.Frame(win);opts.pack(fill="x")
         for label,var in (("Prefix",prefix),("Start number",start),("Digits",digits),("Single file name (optional)",single)):
             ttk.Label(opts,text=label).pack(side="left");ttk.Entry(opts,textvariable=var,width=14).pack(side="left")
