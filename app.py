@@ -49,7 +49,7 @@ def distance(a,b):
 class App:
     def __init__(self):
         self.root=tk.Tk()
-        self.root.title("Smart Media Duplicate Finder V4 | Duplicate review")
+        self.root.title("Smart Media Duplicate Finder V4.1 | Duplicate review")
         self.root.geometry("1100x700")
         self.root.configure(bg="#20242c")
         self.q=queue.Queue()
@@ -248,11 +248,17 @@ class App:
                     key=os.path.normcase(str(q))
                     if key in targets or q.exists():raise ValueError("Name already exists: "+str(q))
                     targets.add(key)
-                    if p.is_symlink() or any(getattr(x.stat(),"st_file_attributes",0)&(0x400|0x1000|0x40000|0x400000) for x in (p,*p.parents)):raise ValueError("Cloud or reparse-point files are not supported: "+str(p))
-                    if any(part.lower().startswith("onedrive") for part in p.parts):raise ValueError("OneDrive rename is disabled in this version.")
+                    if p.is_symlink() or any(x.is_symlink() for x in p.parents):raise ValueError("Symbolic links are not supported: "+str(p))
+                    if not p.is_file():raise ValueError("File unavailable: "+str(p))
+                cloud_paths=[]
+                for p,q in pairs:
+                    cloud=any(part.lower().startswith("onedrive") for part in p.parts)
                     for k in ("OneDrive","OneDriveConsumer","OneDriveCommercial"):
                         base=os.environ.get(k)
-                        if base and p.resolve().is_relative_to(Path(base).resolve()):raise ValueError("OneDrive rename is disabled.")
+                        if base and p.absolute().is_relative_to(Path(base).absolute()):cloud=True
+                    if getattr(p.stat(),"st_file_attributes",0)&(0x1000|0x40000|0x400000):cloud=True
+                    if cloud:cloud_paths.append(p)
+                if cloud_paths and not messagebox.askyesno("OneDrive sync warning",f"{len(cloud_paths)} cloud files will be renamed in the synced folder. These changes may sync to OneDrive and other devices. Continue?",parent=win):return
                 if not messagebox.askyesno("Confirm rename",f"Rename {len(pairs)} files? Extensions are preserved.",parent=win):return
                 done=[]
                 try:
