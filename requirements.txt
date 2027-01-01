@@ -3,3 +3,5 @@ ImageHash>=4.3,<5
 opencv-python-headless>=4.9,<5
 
 Send2Trash>=1.8,<3
+
+pillow-heif>=0.18,<2
