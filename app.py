@@ -5,12 +5,21 @@ from PIL import Image, ImageOps, ImageTk
 import csv, datetime, subprocess
 from send2trash import send2trash
 import imagehash
+from pillow_heif import register_heif_opener
+register_heif_opener()
 import cv2
 
 HOME=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"SmartMediaDuplicateFinder"
 HOME.mkdir(parents=True,exist_ok=True)
-IMAGES={".jpg",".jpeg",".png",".webp",".bmp",".tif",".tiff",".gif"}
-VIDEOS={".mp4",".mov",".avi",".mkv",".m4v",".wmv",".webm",".3gp"}
+IMAGES={".jpg",".jpeg",".png",".webp",".bmp",".tif",".tiff",".gif",".heic",".heif",".avif",".ico",".jfif",".jpe",".dib",".ppm",".pgm",".pbm",".psd",".dng",".cr2",".cr3",".nef",".arw",".raf",".rw2",".orf"}
+VIDEOS={".mp4",".mov",".avi",".mkv",".m4v",".wmv",".webm",".3gp",".mts",".m2ts",".mpeg",".mpg",".ts",".flv",".vob",".asf",".ogv",".3g2",".mxf"}
+PDF={".pdf"}
+WORD={".doc",".docx",".docm",".dot",".dotx",".rtf",".odt"}
+EXCEL={".xls",".xlsx",".xlsm",".xlsb",".xlt",".xltx",".csv",".ods",".tsv"}
+SLIDES={".ppt",".pptx",".pptm",".odp",".pps",".ppsx"}
+DOCUMENTS=PDF|WORD|EXCEL|SLIDES|{".txt",".md",".pages",".numbers",".key"}
+AUDIO={".mp3",".wav",".flac",".aac",".m4a",".ogg",".wma",".opus",".aiff"}
+ARCHIVES={".zip",".rar",".7z",".tar",".gz",".bz2",".xz"}
 RESERVE=20*1024**3
 
 def connect():
@@ -49,7 +58,7 @@ def distance(a,b):
 class App:
     def __init__(self):
         self.root=tk.Tk()
-        self.root.title("Smart Media Duplicate Finder V5")
+        self.root.title("Smart Media Duplicate Finder V5.1")
         self.root.geometry("1320x850")
         self.root.minsize(1000,650)
         self.root.option_add("*Font",("Segoe UI",10))
@@ -73,7 +82,7 @@ class App:
         header=tk.Frame(self.root,bg="#101827");header.pack(fill="x",padx=22,pady=(16,8))
         tk.Label(header,text="SMART MEDIA",font=("Segoe UI",23,"bold"),fg="#f2f6ff",bg="#101827").pack(side="left")
         tk.Label(header,text="  /  Duplicate Finder",font=("Segoe UI",16),fg="#90a9c5",bg="#101827").pack(side="left")
-        tk.Label(header,text="V5  •  LOCAL WORKSPACE",fg="#35c4a0",bg="#101827").pack(side="right")
+        tk.Label(header,text="V5.1  •  LOCAL WORKSPACE",fg="#35c4a0",bg="#101827").pack(side="right")
         footer=tk.Frame(self.root,bg="#101827");footer.pack(side="bottom",fill="x",padx=20,pady=10)
         tk.Label(footer,text="Developed and Designed by Alex Behin",fg="#9eb3cd",bg="#101827",font=("Segoe UI",10,"bold")).pack(side="left")
         self.status=tk.StringVar(value="Ready")
@@ -243,13 +252,14 @@ class App:
     def rename_window(self):
         if self.worker and self.worker.is_alive():
             messagebox.showwarning("Busy","Stop the current operation first.");return
-        win=tk.Toplevel(self.root);win.title("Rename photos and videos");win.geometry("950x600")
+        win=tk.Toplevel(self.root);win.title("Universal file renamer");win.geometry("1150x650")
         win.transient(self.root);win.grab_set()
         paths=[]
         prefix=tk.StringVar(value="alex");start=tk.StringVar(value="1");digits=tk.StringVar(value="3")
         single=tk.StringVar()
-        media_filter=tk.StringVar(value="All media")
+        media_filter=tk.StringVar(value="All files")
         recursive=tk.BooleanVar(value=False)
+        custom=tk.StringVar()
         bar=ttk.Frame(win);bar.pack(fill="x",pady=8)
         tree=ttk.Treeview(win,columns=("old","new"),show="headings",selectmode="extended")
         for c,t in (("old","Current file"),("new","New filename")):
@@ -258,8 +268,10 @@ class App:
             import re
             return bool(name and not any(c in '<>:"/\\\\|?*' or ord(c)<32 for c in name) and not name.endswith((" ",".")) and name.split(".")[0].upper() not in {"CON","PRN","AUX","NUL",*[f"COM{i}" for i in range(1,10)],*[f"LPT{i}" for i in range(1,10)]})
         def active_paths():
-            allowed={"Photos only":IMAGES,"Videos only":VIDEOS,"All media":IMAGES|VIDEOS}[media_filter.get()]
-            return [p for p in paths if p.suffix.lower() in allowed]
+            allowed={"Photos only":IMAGES,"Videos only":VIDEOS,"All media":IMAGES|VIDEOS,"PDF":PDF,"Word":WORD,"Excel":EXCEL,"PowerPoint":SLIDES,"Documents":DOCUMENTS,"Audio":AUDIO,"Archives":ARCHIVES}.get(media_filter.get())
+            if media_filter.get()=="Custom extensions":
+                allowed={("."+x.strip().lower().lstrip(".")) for x in custom.get().replace(";",",").split(",") if x.strip()}
+            return [p for p in paths if allowed is None or p.suffix.lower() in allowed]
         def plan():
             selected=active_paths()
             n=int(start.get());width=int(digits.get())
@@ -278,7 +290,7 @@ class App:
         def add(items):
             for x in items:
                 p=Path(x)
-                if p.suffix.lower() in IMAGES|VIDEOS and p not in paths:paths.append(p)
+                if p.is_file() and p not in paths:paths.append(p)
             preview()
         def folder():
             d=filedialog.askdirectory(parent=win)
@@ -287,12 +299,14 @@ class App:
                 items=root.rglob("*") if recursive.get() else root.iterdir()
                 add(sorted((p for p in items if p.is_file() and ".SmartMediaQuarantine" not in p.parts),key=lambda p:str(p).lower()))
         ttk.Button(bar,text="Choose files",command=lambda:add(filedialog.askopenfilenames(parent=win))).pack(side="left")
-        ttk.Button(bar,text="Find media in folder",command=folder).pack(side="left")
+        ttk.Button(bar,text="Find files in folder",command=folder).pack(side="left")
         ttk.Button(bar,text="Clear",command=lambda:(paths.clear(),preview())).pack(side="left")
         filters=ttk.Frame(win);filters.pack(fill="x",pady=5)
-        ttk.Label(filters,text="Media type:").pack(side="left")
-        combo=ttk.Combobox(filters,textvariable=media_filter,values=("All media","Photos only","Videos only"),state="readonly");combo.pack(side="left");combo.bind("<<ComboboxSelected>>",lambda e:preview())
+        ttk.Label(filters,text="File type:").pack(side="left")
+        combo=ttk.Combobox(filters,textvariable=media_filter,values=("All files","All media","Photos only","Videos only","PDF","Word","Excel","PowerPoint","Documents","Audio","Archives","Custom extensions"),state="readonly");combo.pack(side="left");combo.bind("<<ComboboxSelected>>",lambda e:preview())
         ttk.Checkbutton(filters,text="Include subfolders",variable=recursive).pack(side="left",padx=10)
+        ttk.Label(filters,text="Custom (e.g. heic,pdf):").pack(side="left")
+        ttk.Entry(filters,textvariable=custom,width=22).pack(side="left")
         opts=ttk.Frame(win);opts.pack(fill="x")
         for label,var in (("Prefix",prefix),("Start number",start),("Digits",digits),("Single file name (optional)",single)):
             ttk.Label(opts,text=label).pack(side="left");ttk.Entry(opts,textvariable=var,width=14).pack(side="left")
