@@ -1,7 +1,8 @@
 import os, sqlite3, hashlib, shutil, threading, queue, tkinter as tk
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageTk
+import csv, datetime, subprocess
 import imagehash
 import cv2
 
@@ -55,6 +56,8 @@ class App:
         self.worker=None
         self.folders=[]
         self.report=[]
+        self.findings=[]
+        self.photos=[]
         bar=tk.Frame(self.root,bg="#20242c")
         bar.pack(fill="x")
         for label,cmd in [("Add folder",self.add),("Clear folders",self.clear),("Scan folders",self.scan),("Stop",self.stop.set),("Compare all indexed files",self.compare),("Export report",self.export)]:
@@ -66,13 +69,39 @@ class App:
         self.threshold=tk.IntVar(value=8)
         tk.Label(self.root,text="Visual hash distance (lower = stricter)",bg="#20242c",fg="white").pack(anchor="w")
         tk.Scale(self.root,from_=0,to=12,orient="horizontal",variable=self.threshold,bg="#20242c",fg="white",highlightthickness=0).pack(anchor="w")
-        self.log=tk.Text(self.root,bg="#15191f",fg="white",wrap="word")
-        self.log.pack(fill="both",expand=True,padx=10,pady=10)
+        self.tabs=ttk.Notebook(self.root)
+        self.tabs.pack(fill="both",expand=True,padx=10,pady=10)
+        self.pages={}
+        self.trees={}
+        self.rows={}
+        for title in ("Dashboard","Duplicate Photos","Duplicate Videos","Similar Files","Reports","Scan Log"):
+            page=ttk.Frame(self.tabs);self.tabs.add(page,text=title);self.pages[title]=page
+        self.stats=tk.StringVar(value="Select a folder and scan. Then compare indexed files.")
+        ttk.Label(self.pages["Dashboard"],textvariable=self.stats,font=("Segoe UI",14),wraplength=900).pack(padx=20,pady=30)
+        ttk.Button(self.pages["Dashboard"],text="Compare all indexed files",command=self.compare).pack()
+        ttk.Button(self.pages["Reports"],text="Export CSV report",command=self.export_csv).pack(pady=10)
+        ttk.Button(self.pages["Reports"],text="Export text report",command=self.export).pack(pady=10)
+        for title in ("Duplicate Photos","Duplicate Videos","Similar Files"):
+            page=self.pages[title]
+            tree=ttk.Treeview(page,columns=("match","a","b","size"),show="headings",selectmode="browse")
+            for col,label,width in (("match","Match",110),("a","File A",320),("b","File B",320),("size","Size B",100)):
+                tree.heading(col,text=label);tree.column(col,width=width)
+            scroll=ttk.Scrollbar(page,orient="vertical",command=tree.yview);tree.configure(yscrollcommand=scroll.set)
+            scroll.pack(side="right",fill="y");tree.pack(fill="both",expand=True)
+            self.trees[title]=tree
+            tree.bind("<Double-1>",lambda e,t=title:self.preview(t))
+            ttk.Button(page,text="Review selected pair",command=lambda t=title:self.preview(t)).pack(pady=5)
+        self.log=tk.Text(self.pages["Scan Log"],bg="#15191f",fg="white",wrap="word")
+        self.log.pack(fill="both",expand=True)
+        self.refresh_stats()
         self.root.after(100,self.poll)
     def poll(self):
         for _ in range(100):
             try: line=self.q.get_nowait()
             except queue.Empty: break
+            if line=="Finished or stopped.": self.refresh_stats()
+            if isinstance(line,tuple) and line[0]=="results":
+                self.show_results(line[1]);continue
             self.log.insert("end",line+"\n")
             self.log.see("end")
         self.root.after(100,self.poll)
@@ -92,13 +121,14 @@ class App:
         self.worker=threading.Thread(target=run,daemon=True);self.worker.start()
     def scan(self):
         folders=list(self.folders);cloud=self.cloud.get()
+        self.tabs.select(self.pages["Scan Log"])
         if not folders: return
         if cloud and not messagebox.askyesno("Cloud downloads","Cloud files may download and remain on disk. Continue with a small folder?"): return
         def work():
             with connect() as db:
                 for folder in folders:
                     for root,dirs,files in os.walk(folder,followlinks=False):
-                        dirs[:]=[d for d in dirs if not (Path(root)/d).is_symlink()]
+                        dirs[:]=[d for d in dirs if d!=".SmartMediaQuarantine" and not (Path(root)/d).is_symlink()]
                         for name in files:
                             if self.stop.is_set(): return
                             p=Path(root)/name
@@ -137,8 +167,11 @@ class App:
             groups={}
             for r in valid: groups.setdefault((r[1],r[4]),[]).append(r)
             report=[]
+            findings=[]
             for g in groups.values():
-                if len(g)>1: report.append("EXACT GROUP:\n"+"\n".join(r[0] for r in g))
+                if len(g)>1:
+                    report.append("EXACT GROUP:\n"+"\n".join(r[0] for r in g))
+                    for b in g[1:]: findings.append(("Exact",g[0],b,100.0))
             for i,a in enumerate(valid):
                 if self.stop.is_set(): break
                 if not a[5]: continue
@@ -146,11 +179,91 @@ class App:
                     if self.stop.is_set(): break
                     if a[3]!=b[3] or not b[5] or a[4]==b[4]: continue
                     d=distance(a[5],b[5])
-                    if d<=threshold: report.append(f"POSSIBLE VISUAL MATCH (distance {d:.1f}):\n{a[0]}\n{b[0]}")
+                    if d<=threshold:
+                        report.append(f"POSSIBLE VISUAL MATCH (distance {d:.1f}):\n{a[0]}\n{b[0]}")
+                        findings.append(("Similar",a,b,100*(1-d/64)))
             self.report=report
+            self.q.put(("results",findings))
             self.q.put(f"{len(report)} findings. Export full report. No files changed.")
             for line in report[:100]: self.q.put(line)
         self.launch(work)
+    def refresh_stats(self):
+        with connect() as db:
+            count,total=db.execute("SELECT COUNT(*),COALESCE(SUM(size),0) FROM media").fetchone()
+        exact=[f for f in self.findings if f[0]=="Exact"]
+        extra={f[2][0]:f[2][1] for f in exact}
+        self.stats.set(f"Indexed files: {count:,} | Indexed size: {total/1024**3:.2f} GB\nExact duplicate copies: {len(extra):,} | Potential savings: {sum(extra.values())/1024**3:.2f} GB\nSimilar pairs: {sum(f[0]=='Similar' for f in self.findings):,}\nResults are candidates for review, not deletion instructions.")
+    def show_results(self,findings):
+        self.findings=findings
+        self.rows.clear()
+        for tree in self.trees.values(): tree.delete(*tree.get_children())
+        for f in findings:
+            kind,a,b,score=f
+            title="Similar Files" if kind=="Similar" else ("Duplicate Photos" if a[3]=="image" else "Duplicate Videos")
+            iid=self.trees[title].insert("","end",values=(kind if kind=="Exact" else f"{score:.1f}% hash similarity",a[0],b[0],f"{b[1]/1024**2:.2f} MB"))
+            self.rows[(title,iid)]=f
+        self.refresh_stats()
+        self.tabs.select(self.pages["Dashboard"])
+    def preview(self,title):
+        sel=self.trees[title].selection()
+        if not sel:return
+        f=self.rows[(title,sel[0])]
+        win=tk.Toplevel(self.root);win.title("Review files | no automatic deletion")
+        win.geometry("1000x600")
+        win.images=[]
+        for col,r in enumerate(f[1:3]):
+            p=Path(r[0])
+            panel=ttk.Frame(win,padding=12);panel.grid(row=0,column=col,sticky="nsew")
+            win.columnconfigure(col,weight=1)
+            ttk.Label(panel,text=f"File {'AB'[col]}: {p.name}",wraplength=450).pack()
+            ttk.Label(panel,text=str(p),wraplength=450).pack()
+            ttk.Label(panel,text=f"{r[1]/1024**2:.2f} MB | {datetime.datetime.fromtimestamp(r[2]/1e9)}").pack()
+            try:
+                st=p.stat()
+                if getattr(st,"st_file_attributes",0)&(0x1000|0x40000|0x400000):
+                    raise ValueError("Cloud-only: preview skipped to avoid downloading")
+                if r[3]=="image":
+                    with Image.open(p) as src: im=ImageOps.exif_transpose(src).convert("RGB")
+                else:
+                    cap=cv2.VideoCapture(str(p))
+                    try: ok,frame=cap.read()
+                    finally: cap.release()
+                    if not ok: raise ValueError("Video preview unavailable")
+                    im=Image.fromarray(cv2.cvtColor(frame,cv2.COLOR_BGR2RGB))
+                ttk.Label(panel,text=f"Resolution: {im.width} x {im.height}").pack()
+                im.thumbnail((440,330));photo=ImageTk.PhotoImage(im);win.images.append(photo)
+                ttk.Label(panel,image=photo).pack()
+            except Exception as e: ttk.Label(panel,text=str(e),wraplength=440).pack()
+            ttk.Button(panel,text="Open folder",command=lambda p=p:os.startfile(str(p.parent))).pack(pady=4)
+            ttk.Button(panel,text="Quarantine this file",command=lambda r=r,other=f[2 if col==0 else 1],w=win:self.quarantine(r,other,w)).pack(pady=4)
+        ttk.Label(win,text="Visual similarity is not proof of duplication. Review both files.",wraplength=900).grid(row=1,column=0,columnspan=2)
+    def quarantine(self,r,other,win):
+        if self.worker and self.worker.is_alive(): return
+        p=Path(r[0]);keep=Path(other[0])
+        # Only local exact duplicates; block known OneDrive paths and reparse points.
+        if r[4]!=other[4]:
+            messagebox.showwarning("Review only","Similar files cannot be moved automatically.");return
+        for item in (p,keep):
+            if any(part.lower().startswith("onedrive") for part in item.parts) or any(getattr(x.stat(),"st_file_attributes",0)&(0x400|0x1000|0x40000|0x400000) for x in (item,*item.parents)):
+                messagebox.showwarning("Protected location","Cloud or reparse-point files are review only.");return
+        if not messagebox.askyesno("Confirm quarantine",f"Move this exact duplicate?\\n{p}\\nKeep: {keep}"):return
+        try:
+            if p.resolve()==keep.resolve() or digest(p)!=r[4] or digest(keep)!=r[4]:raise ValueError("Files changed; rescan.")
+            dest=p.parent/".SmartMediaQuarantine";dest.mkdir(exist_ok=True)
+            target=dest/(str(__import__("uuid").uuid4())+"_"+p.name)
+            with (HOME/"quarantine.csv").open("a",newline="",encoding="utf-8") as out:
+                csv.writer(out).writerow([str(p),str(target)])
+            p.rename(target)
+            with connect() as db:db.execute("DELETE FROM media WHERE path=?",(str(p),))
+            win.destroy();self.show_results([f for f in self.findings if str(p) not in (f[1][0],f[2][0])])
+            messagebox.showinfo("Moved",f"Recover manually from: {target}")
+        except Exception as e:messagebox.showerror("Not moved",str(e))
+    def export_csv(self):
+        p=filedialog.asksaveasfilename(defaultextension=".csv")
+        if p:
+            with open(p,"w",newline="",encoding="utf-8-sig") as out:
+                writer=csv.writer(out);writer.writerow(["Type","Hash similarity","File A","File B","Bytes A","Bytes B"])
+                for kind,a,b,score in self.findings:writer.writerow([kind,score,a[0],b[0],a[1],b[1]])
     def export(self):
         p=filedialog.asksaveasfilename(defaultextension=".txt")
         if p: Path(p).write_text("\n\n".join(self.report),encoding="utf-8")
