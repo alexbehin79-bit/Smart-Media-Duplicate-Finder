@@ -49,9 +49,36 @@ def distance(a,b):
 class App:
     def __init__(self):
         self.root=tk.Tk()
-        self.root.title("Smart Media Duplicate Finder V4.2 | Duplicate review")
-        self.root.geometry("1100x700")
-        self.root.configure(bg="#20242c")
+        self.root.title("Smart Media Duplicate Finder V5")
+        self.root.geometry("1320x850")
+        self.root.minsize(1000,650)
+        self.root.option_add("*Font",("Segoe UI",10))
+        self.root.configure(bg="#101827")
+        style=ttk.Style(self.root);style.theme_use("clam")
+        style.configure(".",background="#182335",foreground="#e7edf7",font=("Segoe UI",10))
+        style.configure("TButton",background="#293b52",foreground="white",padding=(12,9),borderwidth=0)
+        style.map("TButton",background=[("active","#3b526e")])
+        style.configure("Accent.TButton",background="#087eae",foreground="white",font=("Segoe UI",10,"bold"))
+        style.map("Accent.TButton",background=[("active","#159bcc")])
+        style.configure("Danger.TButton",background="#a43b4c",foreground="white")
+        style.configure("TNotebook",background="#101827",borderwidth=0)
+        style.configure("TNotebook.Tab",padding=(16,12),background="#243247",foreground="#c5d3e5")
+        style.map("TNotebook.Tab",background=[("selected","#087eae")],foreground=[("selected","white")])
+        style.configure("Treeview",background="#182335",fieldbackground="#182335",foreground="#e7edf7",rowheight=34,borderwidth=0)
+        style.map("Treeview",background=[("selected","#126b95")],foreground=[("selected","white")])
+        style.configure("Treeview.Heading",background="#293b52",foreground="white",font=("Segoe UI",10,"bold"),padding=8)
+        style.configure("TEntry",fieldbackground="#101827",foreground="white")
+        style.map("TCombobox",fieldbackground=[("readonly","#243247")],foreground=[("readonly","white")])
+        style.configure("Horizontal.TProgressbar",background="#35c4a0",troughcolor="#243247")
+        header=tk.Frame(self.root,bg="#101827");header.pack(fill="x",padx=22,pady=(16,8))
+        tk.Label(header,text="SMART MEDIA",font=("Segoe UI",23,"bold"),fg="#f2f6ff",bg="#101827").pack(side="left")
+        tk.Label(header,text="  /  Duplicate Finder",font=("Segoe UI",16),fg="#90a9c5",bg="#101827").pack(side="left")
+        tk.Label(header,text="V5  •  LOCAL WORKSPACE",fg="#35c4a0",bg="#101827").pack(side="right")
+        footer=tk.Frame(self.root,bg="#101827");footer.pack(side="bottom",fill="x",padx=20,pady=10)
+        tk.Label(footer,text="Developed and Designed by Alex Behin",fg="#9eb3cd",bg="#101827",font=("Segoe UI",10,"bold")).pack(side="left")
+        self.status=tk.StringVar(value="Ready")
+        tk.Label(footer,textvariable=self.status,fg="#35c4a0",bg="#101827").pack(side="right")
+        self.progress=ttk.Progressbar(self.root,mode="indeterminate");self.progress.pack(side="bottom",fill="x",padx=20)
         self.q=queue.Queue()
         self.stop=threading.Event()
         self.worker=None
@@ -62,8 +89,8 @@ class App:
         bar=tk.Frame(self.root,bg="#20242c")
         bar.pack(fill="x")
         for label,cmd in [("Add folder",self.add),("Clear folders",self.clear),("Scan folders",self.scan),("Stop",self.stop.set),("Compare all indexed files",self.compare),("Export report",self.export),("Rename files",self.rename_window)]:
-            ttk.Button(bar,text=label,command=cmd).pack(side="left",padx=4,pady=8)
-        self.list=tk.Listbox(self.root,height=5,bg="#303640",fg="white")
+            ttk.Button(bar,text=label,command=cmd,style="Accent.TButton" if label in ("Scan folders","Rename files") else "TButton").pack(side="left",padx=4,pady=8)
+        self.list=tk.Listbox(self.root,height=3,bg="#303640",fg="white")
         self.list.pack(fill="x",padx=10)
         self.cloud=tk.BooleanVar(value=False)
         tk.Checkbutton(self.root,text="Allow cloud-only downloads (may consume disk space)",variable=self.cloud,bg="#20242c",fg="white",selectcolor="#303640").pack(anchor="w")
@@ -78,8 +105,24 @@ class App:
         for title in ("Dashboard","Duplicate Photos","Duplicate Videos","Similar Files","Reports","Scan Log"):
             page=ttk.Frame(self.tabs);self.tabs.add(page,text=title);self.pages[title]=page
         self.stats=tk.StringVar(value="Select a folder and scan. Then compare indexed files.")
-        ttk.Label(self.pages["Dashboard"],textvariable=self.stats,font=("Segoe UI",14),wraplength=900).pack(padx=20,pady=30)
-        ttk.Button(self.pages["Dashboard"],text="Compare all indexed files",command=self.compare).pack()
+        dash=self.pages["Dashboard"]
+        ttk.Label(dash,text="Your media overview",font=("Segoe UI",22,"bold")).pack(anchor="w",padx=20,pady=(20,5))
+        ttk.Label(dash,text="Scan a folder, compare your library, then review extra copies.").pack(anchor="w",padx=20)
+        cards=tk.Frame(dash,bg="#182335");cards.pack(fill="x",padx=15,pady=20)
+        self.metrics=[]
+        for title,color in (("INDEXED FILES","#73b8ff"),("INDEXED SIZE","#b6a4ff"),("EXACT EXTRA COPIES","#ffbf69"),("POTENTIAL SAVINGS","#35c4a0"),("SIMILAR PAIRS","#f2a5cc")):
+            card=tk.Frame(cards,bg="#243247",padx=12,pady=18);card.pack(side="left",fill="both",expand=True,padx=5)
+            tk.Label(card,text=title,bg="#243247",fg="#c5d3e5",font=("Segoe UI",9,"bold")).pack(anchor="w")
+            var=tk.StringVar(value="0");self.metrics.append(var)
+            tk.Label(card,textvariable=var,bg="#243247",fg=color,font=("Segoe UI",23,"bold")).pack(anchor="w")
+        actions=ttk.Frame(dash);actions.pack(fill="x",padx=20,pady=10)
+        for title,cmd in (("1  Add folder",self.add),("2  Scan media",self.scan),("3  Find duplicates",self.compare),("Rename media",self.rename_window)):
+            ttk.Button(actions,text=title,command=cmd,style="Accent.TButton").pack(side="left",padx=5)
+        ttk.Label(dash,text="Review results",font=("Segoe UI",15,"bold")).pack(anchor="w",padx=20,pady=(15,5))
+        links=ttk.Frame(dash);links.pack(fill="x",padx=20)
+        for title in ("Duplicate Photos","Duplicate Videos","Similar Files","Reports"):
+            ttk.Button(links,text=title,command=lambda t=title:self.tabs.select(self.pages[t])).pack(side="left",padx=5)
+        ttk.Label(dash,textvariable=self.stats,wraplength=1100).pack(anchor="w",padx=20,pady=15)
         ttk.Button(self.pages["Reports"],text="Open Windows Recycle Bin (restore files)",command=lambda:subprocess.Popen(["explorer.exe","shell:RecycleBinFolder"])).pack(pady=10)
         ttk.Button(self.pages["Reports"],text="Export CSV report",command=self.export_csv).pack(pady=10)
         ttk.Button(self.pages["Reports"],text="Export text report",command=self.export).pack(pady=10)
@@ -98,7 +141,7 @@ class App:
             if title!="Similar Files":
                 ttk.Button(controls,text="Auto select extra copies",command=lambda t=title:self.trees[t].selection_set(self.trees[t].get_children())).pack(side="left")
                 ttk.Button(controls,text="Deselect all",command=lambda t=title:self.trees[t].selection_remove(self.trees[t].selection())).pack(side="left")
-                ttk.Button(controls,text="Delete selected extras (Recycle Bin)",command=lambda t=title:self.delete_selected(t)).pack(side="left")
+                ttk.Button(controls,text="Delete selected extras (Recycle Bin)",style="Danger.TButton",command=lambda t=title:self.delete_selected(t)).pack(side="left")
         self.log=tk.Text(self.pages["Scan Log"],bg="#15191f",fg="white",wrap="word")
         self.log.pack(fill="both",expand=True)
         self.refresh_stats()
@@ -107,7 +150,8 @@ class App:
         for _ in range(100):
             try: line=self.q.get_nowait()
             except queue.Empty: break
-            if line=="Finished or stopped.": self.refresh_stats()
+            if line=="Finished or stopped.":
+                self.refresh_stats();self.progress.stop();self.status.set("Ready - operation finished or stopped")
             if isinstance(line,tuple) and line[0]=="results":
                 self.show_results(line[1]);continue
             self.log.insert("end",line+"\n")
@@ -122,6 +166,7 @@ class App:
     def launch(self,fn):
         if self.worker and self.worker.is_alive(): return
         self.stop.clear()
+        self.status.set("Working…");self.progress.start(12)
         def run():
             try: fn()
             except Exception as e: self.q.put("ERROR: "+str(e))
@@ -358,6 +403,7 @@ class App:
             count,total=db.execute("SELECT COUNT(*),COALESCE(SUM(size),0) FROM media").fetchone()
         exact=[f for f in self.findings if f[0]=="Exact"]
         extra={f[2][0]:f[2][1] for f in exact}
+        for var,value in zip(self.metrics,(f"{count:,}",f"{total/1024**3:.2f} GB",f"{len(extra):,}",f"{sum(extra.values())/1024**3:.2f} GB",f"{sum(f[0]=='Similar' for f in self.findings):,}")):var.set(value)
         self.stats.set(f"Indexed files: {count:,} | Indexed size: {total/1024**3:.2f} GB\nExact duplicate copies: {len(extra):,} | Potential savings: {sum(extra.values())/1024**3:.2f} GB\nSimilar pairs: {sum(f[0]=='Similar' for f in self.findings):,}\nResults are candidates for review, not deletion instructions.")
     def show_results(self,findings):
         self.findings=findings
